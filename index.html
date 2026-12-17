@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>NutriAI - Smart Calorie, Meal & Goal Acceleration Planner</title>
+  <title>BBH.FIT - Smart Calorie, Meal & Goal Acceleration Planner</title>
   
   <!-- Tailwind CSS CDN -->
   <script src="https://cdn.tailwindcss.com"></script>
@@ -50,7 +50,7 @@
         <div>
           <div class="flex items-center gap-2">
             <span class="font-extrabold text-lg tracking-tight bg-gradient-to-r from-white via-slate-100 to-indigo-300 bg-clip-text text-transparent">
-              NutriAI
+              BBH.FIT
             </span>
             <span class="text-[10px] font-bold px-2 py-0.5 rounded-full bg-indigo-500/20 text-indigo-300 border border-indigo-500/30">
               PRO
@@ -297,9 +297,14 @@
               <p class="text-xs text-slate-400">All meals consumed and tracked today</p>
             </div>
           </div>
-          <button onclick="window.nutriApp.switchTab('analyzer')" class="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-semibold text-xs shadow-md shadow-indigo-600/25 transition flex items-center gap-2">
-            <i data-lucide="plus" class="w-4 h-4"></i> Add Meal
-          </button>
+          <div class="flex items-center gap-2">
+  <button onclick="window.nutriApp.openSmartBalancerModal()" class="px-4 py-2 rounded-xl bg-gradient-to-r from-amber-500 to-rose-500 hover:from-amber-600 hover:to-rose-600 text-white font-bold text-xs shadow-md shadow-amber-500/25 transition flex items-center gap-1.5">
+    <i data-lucide="scale" class="w-4 h-4"></i> What Should I Eat?
+  </button>
+  <button onclick="window.nutriApp.switchTab('analyzer')" class="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-semibold text-xs shadow-md shadow-indigo-600/25 transition flex items-center gap-2">
+    <i data-lucide="plus" class="w-4 h-4"></i> Add Meal
+  </button>
+</div>
         </div>
 
         <!-- Meals List Container -->
@@ -325,7 +330,7 @@
           </div>
           <h2 class="text-2xl font-black text-white">Add Your Meal & Know Instant Nutrition</h2>
           <p class="text-slate-300 text-sm max-w-3xl mt-1">
-            Type anything you ate in plain natural language (including portions, preparation styles, or multiple ingredients). NutriAI will break down each ingredient, estimate exact calories and macros, and show you precisely how much you have left to reach your required target weight rate!
+            Type anything you ate in plain natural language (including portions, preparation styles, or multiple ingredients). BBH.FIT will break down each ingredient, estimate exact calories and macros, and show you precisely how much you have left to reach your required target weight rate!
           </p>
         </div>
 
@@ -764,7 +769,31 @@
       </div>
     </div>
   </div>
+<!-- ======================================================== -->
+  <!-- MODAL: SMART MACRO BALANCER (WHAT SHOULD I EAT?)         -->
+  <!-- ======================================================== -->
+  <div id="modal-smart-balancer" class="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm hidden flex items-center justify-center p-4">
+    <div class="glass-panel-elevated max-w-3xl w-full p-6 rounded-3xl border border-slate-700 space-y-5 animate-fade-in max-h-[90vh] overflow-y-auto">
+      <div class="flex items-center justify-between pb-3 border-b border-slate-700/60">
+        <div class="flex items-center gap-2.5">
+          <div class="w-9 h-9 rounded-lg bg-amber-500/20 text-amber-400 flex items-center justify-center">
+            <i data-lucide="scale" class="w-5 h-5"></i>
+          </div>
+          <div>
+            <h3 class="text-lg font-bold text-white">Smart Macro Rebalancer</h3>
+            <p class="text-xs text-slate-400">Tailored meal suggestions to hit your target and fix any carb/fat imbalance</p>
+          </div>
+        </div>
+        <button onclick="window.nutriApp.closeSmartBalancerModal()" class="text-slate-400 hover:text-white transition">
+          <i data-lucide="x" class="w-5 h-5"></i>
+        </button>
+      </div>
 
+      <div id="smart-balancer-content" class="space-y-5">
+        <!-- Rendered dynamically by app.js -->
+      </div>
+    </div>
+  </div>
   <!-- TOAST NOTIFICATIONS CONTAINER -->
   <div id="toast-container" class="fixed bottom-6 right-6 z-50 space-y-2 pointer-events-none"></div>
 

@@ -1,6 +1,6 @@
-# NutriAI — Smart Meal Plans, Calorie Estimator & Goal Acceleration Web App
+# BBH.FIT — Smart Meal Plans, Calorie Estimator & Goal Acceleration Web App
 
-A modern, responsive web application designed to compute calorie targets, generate personalized meal plans, estimate natural language meal nutrition with AI, track daily progress, and provide real-time guidance on how much you need to reach your target weight rate.
+A modern, responsive web application designed to compute calorie targets, generate personalized meal plans, estimate natural language meal nutrition with AI, track daily progress, balance remaining macros dynamically, and provide real-time guidance on how much you need to reach your target weight rate.
 
 ---
 

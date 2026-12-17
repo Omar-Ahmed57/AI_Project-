@@ -1,4 +1,4 @@
-# Lightweight Local HTTP Server for NutriAI Planner
+# Lightweight Local HTTP Server for BBH.FIT
 param(
     [int]$Port = 5000
 )
@@ -7,7 +7,7 @@ $HostAddress = "http://localhost:$Port/"
 $CurrentDir = $PSScriptRoot
 
 Write-Host "==========================================================" -ForegroundColor Cyan
-Write-Host "   NutriAI - Smart Calorie & Meal Planning Web App" -ForegroundColor Green
+Write-Host "   BBH.FIT - Smart Calorie & Meal Planning Web App" -ForegroundColor Green
 Write-Host "==========================================================" -ForegroundColor Cyan
 Write-Host "Serving files from: $CurrentDir" -ForegroundColor Gray
 Write-Host "Server listening at: $HostAddress" -ForegroundColor Yellow

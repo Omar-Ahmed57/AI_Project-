@@ -1,5 +1,5 @@
 /**
- * NutriAI - Smart Calorie, Meal & Goal Acceleration Planner
+ * BBH.FIT - Smart Calorie, Meal & Goal Acceleration Planner
  * Core Application Engine
  */
 
@@ -77,12 +77,14 @@ class NutriAIApp {
   constructor() {
     this.state = this.loadState();
     this.chartInstance = null;
+    this.mealExplorerFilter = "all";
+    this.lastCustomPlate = null;
     this.init();
   }
 
   loadState() {
     try {
-      const stored = localStorage.getItem("nutriai_state_v1");
+      const stored = localStorage.getItem("bbhfit_state_v1") || localStorage.getItem("nutriai_state_v1");
       if (stored) {
         const parsed = JSON.parse(stored);
         // Ensure today's date matches for fresh water/meals if new day
@@ -101,7 +103,7 @@ class NutriAIApp {
 
   saveState() {
     try {
-      localStorage.setItem("nutriai_state_v1", JSON.stringify(this.state));
+      localStorage.setItem("bbhfit_state_v1", JSON.stringify(this.state));
     } catch (e) {
       console.error("Failed to save state to localStorage", e);
     }
@@ -244,6 +246,16 @@ class NutriAIApp {
     const remainingCarbs = Math.max(0, carbsGrams - consumedCarbs);
     const remainingFat = Math.max(0, fatGrams - consumedFat);
 
+    // Signed macro deltas (negative means surplus/over-consumed)
+    const macroDeltas = {
+      protein: Math.round(proteinGrams - consumedProtein),
+      carbs: Math.round(carbsGrams - consumedCarbs),
+      fat: Math.round(fatGrams - consumedFat),
+      proteinPctUsed: proteinGrams ? Math.round((consumedProtein / proteinGrams) * 100) : 0,
+      carbsPctUsed: carbsGrams ? Math.round((consumedCarbs / carbsGrams) * 100) : 0,
+      fatPctUsed: fatGrams ? Math.round((consumedFat / fatGrams) * 100) : 0
+    };
+
     // Pace Rate Guidance
     const rateAdvice = this.computeRateAdvice({
       goalType: p.goalType,
@@ -284,6 +296,7 @@ class NutriAIApp {
         carbs: remainingCarbs,
         fat: remainingFat
       },
+      macroDeltas,
       timeline: {
         weightDiff,
         daysToTarget,
@@ -751,6 +764,552 @@ Respond ONLY with a valid JSON object matching this schema:
       window.confetti({ particleCount: 80, spread: 80, origin: { y: 0.6 } });
     }
     this.render();
+  }
+
+  // ==========================================
+  // SMART MACRO BALANCER ("WHAT SHOULD I EAT?")
+  // ==========================================
+
+  analyzeMacroBalance(cal) {
+    const d = cal.macroDeltas;
+    const remKcal = cal.remaining.calories;
+
+    // Detect dominant imbalance
+    const carbsOver = d.carbs < 0;
+    const carbsSkewedHigh = d.carbsPctUsed >= 75 && d.proteinPctUsed < d.carbsPctUsed - 15;
+    const fatOver = d.fat < 0;
+    const fatSkewedHigh = d.fatPctUsed >= 75 && d.proteinPctUsed < d.fatPctUsed - 15;
+    const proteinBehind = d.protein > 25 && d.proteinPctUsed < 60;
+
+    let mode = "balanced";
+    let modeBadge = "Balanced Target Mode";
+    let modeColor = "indigo";
+    let strategyText = "";
+
+    if (remKcal <= 0) {
+      mode = "over-calories";
+      modeBadge = "Calorie Target Reached";
+      modeColor = "rose";
+      strategyText = `You have already reached or exceeded today's calorie budget (${Math.abs(remKcal)} kcal over). Focus on hydration, herbal tea, or a 25-minute brisk walk (~180 kcal) if you want to rebalance today's deficit.`;
+    } else if (carbsOver || carbsSkewedHigh) {
+      mode = "cut-carbs";
+      modeBadge = "Carb-Reduction Rebalance Mode";
+      modeColor = "amber";
+      const carbMsg = carbsOver
+        ? `You're already ${Math.abs(d.carbs)}g OVER your carb target today`
+        : `You've already used ${d.carbsPctUsed}% of today's carbs while only hitting ${d.proteinPctUsed}% of protein`;
+      strategyText = `${carbMsg}. BBH.FIT automatically lowers carbs to minimal levels (<15g) for your remaining ${remKcal} kcal and boosts lean protein + vegetables so your whole day ends balanced!`;
+    } else if (fatOver || fatSkewedHigh) {
+      mode = "cut-fats";
+      modeBadge = "Low-Fat Rebalance Mode";
+      modeColor = "teal";
+      const fatMsg = fatOver
+        ? `You're ${Math.abs(d.fat)}g OVER your fat target today`
+        : `You've already used ${d.fatPctUsed}% of today's fat allowance`;
+      strategyText = `${fatMsg}. BBH.FIT prioritizes ultra-lean proteins and clean complex carbs for your remaining ${remKcal} kcal while minimizing oils and heavy fats.`;
+    } else if (proteinBehind) {
+      mode = "boost-protein";
+      modeBadge = "Protein Catch-Up Mode";
+      modeColor = "indigo";
+      strategyText = `You still need ${d.protein}g of protein within ${remKcal} kcal remaining. BBH.FIT prioritizes high-protein, high-satiety meals to protect lean muscle mass.`;
+    } else {
+      strategyText = `Your macros are nicely aligned! You have ${remKcal} kcal left (${d.protein}g P, ${Math.max(0, d.carbs)}g C, ${Math.max(0, d.fat)}g F). Pick any balanced option below to hit your daily target.`;
+    }
+
+    return {
+      mode,
+      modeBadge,
+      modeColor,
+      strategyText,
+      remKcal,
+      proteinGap: d.protein,
+      carbsGap: d.carbs,
+      fatGap: d.fat,
+      carbsOver,
+      carbsSkewedHigh,
+      fatOver,
+      fatSkewedHigh,
+      proteinBehind
+    };
+  }
+
+  buildCustomBalancedPlate(cal, balanceInfo) {
+    const remKcal = balanceInfo.remKcal;
+    if (remKcal < 100) return null;
+
+    // Target a single satisfying balancing meal (cap at 680 kcal if remaining > 750 so user has room, or full remaining if <= 750)
+    const mealBudget = remKcal > 750 ? Math.round(remKcal * 0.65) : remKcal;
+    const isVegan = this.state.profile.dietPreference === "vegan";
+
+    // Decide how much of each macro to allocate in this custom plate
+    let targetP = Math.max(20, Math.min(55, Math.round(Math.max(0, balanceInfo.proteinGap) * (remKcal > 750 ? 0.65 : 1))));
+    let targetC = (balanceInfo.mode === "cut-carbs" || balanceInfo.carbsGap <= 12)
+      ? 6 // ultra low carb greens only
+      : Math.max(10, Math.min(55, Math.round(balanceInfo.carbsGap * (remKcal > 750 ? 0.6 : 0.9))));
+    let targetF = (balanceInfo.mode === "cut-fats" || balanceInfo.fatGap <= 6)
+      ? 4
+      : Math.max(5, Math.min(22, Math.round(balanceInfo.fatGap * (remKcal > 750 ? 0.6 : 0.85))));
+
+    // Ensure calorie sum fits mealBudget
+    let estKcal = targetP * 4 + targetC * 4 + targetF * 9;
+    if (estKcal > mealBudget) {
+      const scale = mealBudget / estKcal;
+      targetP = Math.max(18, Math.round(targetP * scale));
+      targetC = Math.max(4, Math.round(targetC * scale));
+      targetF = Math.max(2, Math.round(targetF * scale));
+    }
+
+    const components = [];
+    // 1. Protein base
+    if (isVegan) {
+      const tofuGrams = Math.min(300, Math.max(120, Math.round((targetP / 10) * 100)));
+      components.push({
+        name: "Crispy Herb-Spiced Firm Tofu",
+        amount: `${tofuGrams}g`,
+        calories: Math.round(0.83 * tofuGrams),
+        protein: Math.round(0.10 * tofuGrams),
+        carbs: Math.round(0.019 * tofuGrams),
+        fat: Math.round(0.053 * tofuGrams)
+      });
+    } else if (balanceInfo.mode === "cut-fats") {
+      const shrimpOrWhiteFishGrams = Math.min(260, Math.max(120, Math.round((targetP / 24) * 100)));
+      components.push({
+        name: "Steamed / Grilled Shrimp or White Fish",
+        amount: `${shrimpOrWhiteFishGrams}g`,
+        calories: Math.round(0.99 * shrimpOrWhiteFishGrams),
+        protein: Math.round(0.24 * shrimpOrWhiteFishGrams),
+        carbs: 1,
+        fat: Math.round(0.01 * shrimpOrWhiteFishGrams)
+      });
+    } else {
+      const chickenGrams = Math.min(250, Math.max(100, Math.round((targetP / 31) * 100)));
+      components.push({
+        name: "Grilled Skinless Chicken Breast",
+        amount: `${chickenGrams}g`,
+        calories: Math.round(1.65 * chickenGrams),
+        protein: Math.round(0.31 * chickenGrams),
+        carbs: 0,
+        fat: Math.round(0.036 * chickenGrams)
+      });
+    }
+
+    // 2. Fibrous low-carb greens
+    components.push({
+      name: "Steamed Broccoli & Crisp Baby Spinach Salad",
+      amount: "2 cups (180g)",
+      calories: 50,
+      protein: 5,
+      carbs: 8,
+      fat: 0.5
+    });
+
+    // 3. Carbs only if carbs are NOT over/high
+    if (balanceInfo.mode !== "cut-carbs" && balanceInfo.carbsGap > 18 && targetC >= 18) {
+      const riceGrams = Math.min(220, Math.max(75, Math.round(((targetC - 8) / 28.2) * 100)));
+      components.push({
+        name: "Steamed Jasmine / Basmati Rice",
+        amount: `${riceGrams}g`,
+        calories: Math.round(1.30 * riceGrams),
+        protein: Math.round(0.027 * riceGrams),
+        carbs: Math.round(0.282 * riceGrams),
+        fat: Math.round(0.003 * riceGrams)
+      });
+    }
+
+    // 4. Healthy fat only if fat is NOT over/high
+    if (balanceInfo.mode !== "cut-fats" && balanceInfo.fatGap > 7 && targetF >= 9) {
+      const usedFat = components.reduce((s, c) => s + c.fat, 0);
+      const extraFatNeeded = Math.max(0, targetF - usedFat);
+      if (extraFatNeeded >= 5) {
+        const oilGrams = Math.min(18, Math.round(extraFatNeeded));
+        components.push({
+          name: "Extra Virgin Olive Oil & Lemon Dressing",
+          amount: `${oilGrams}g (~${(oilGrams / 14).toFixed(1)} tbsp)`,
+          calories: Math.round(8.84 * oilGrams),
+          protein: 0,
+          carbs: 0,
+          fat: oilGrams
+        });
+      }
+    }
+
+    const totals = components.reduce(
+      (acc, c) => {
+        acc.calories += c.calories;
+        acc.protein += c.protein;
+        acc.carbs += c.carbs;
+        acc.fat += c.fat;
+        return acc;
+      },
+      { calories: 0, protein: 0, carbs: 0, fat: 0 }
+    );
+
+    const title = balanceInfo.mode === "cut-carbs"
+      ? "Custom Low-Carb Protein Rebalance Plate"
+      : balanceInfo.mode === "cut-fats"
+      ? "Custom Ultra-Lean Fat-Control Plate"
+      : "Custom Portion-Scaled Balance Plate";
+
+    return {
+      title,
+      category: "dinner",
+      calories: Math.round(totals.calories),
+      protein: Math.round(totals.protein),
+      carbs: Math.round(totals.carbs),
+      fat: Math.round(totals.fat),
+      fiber: 6,
+      ingredients: components
+    };
+  }
+
+  rankMealsForBalance(cal, balanceInfo) {
+    const diet = this.state.profile.dietPreference;
+    const remKcal = Math.max(150, balanceInfo.remKcal);
+    // Ideal meal size: if user has a lot of calories left, target ~40-65% per meal; otherwise fit close to remaining
+    const idealKcal = remKcal > 750 ? Math.round(remKcal * 0.52) : remKcal;
+
+    let pool = [...window.RECIPE_DATABASE];
+    if (diet === "vegan") {
+      pool = pool.filter(r => r.diets.includes("vegan"));
+    } else if (diet === "vegetarian") {
+      pool = pool.filter(r => r.diets.includes("vegetarian") || r.diets.includes("vegan"));
+    }
+
+    const scored = pool.map(recipe => {
+      let score = 100;
+      const reasons = [];
+
+      // 1. Calorie fit (never drastically overshoot remaining calories unless remaining is tiny)
+      if (recipe.calories > remKcal + 80) {
+        score -= (recipe.calories - remKcal) * 0.35;
+      } else {
+        score -= Math.abs(recipe.calories - idealKcal) * 0.08;
+      }
+
+      // 2. Macro imbalance compensation
+      if (balanceInfo.mode === "cut-carbs") {
+        if (recipe.carbs <= 12) {
+          score += 55;
+          reasons.push(`Ultra Low-Carb (${recipe.carbs}g)`);
+        } else if (recipe.carbs <= 20) {
+          score += 20;
+          reasons.push(`Low-Carb (${recipe.carbs}g)`);
+        } else {
+          score -= recipe.carbs * 2.4;
+        }
+      }
+
+      if (balanceInfo.mode === "cut-fats") {
+        if (recipe.fat <= 10) {
+          score += 50;
+          reasons.push(`Very Low-Fat (${recipe.fat}g)`);
+        } else {
+          score -= recipe.fat * 2.2;
+        }
+      }
+
+      if (balanceInfo.proteinGap > 15) {
+        if (recipe.protein >= 35) {
+          score += 40;
+          reasons.push(`High Protein (+${recipe.protein}g)`);
+        } else if (recipe.protein >= 24) {
+          score += 22;
+          reasons.push(`Protein Boost (+${recipe.protein}g)`);
+        }
+      }
+
+      if (recipe.calories <= remKcal) {
+        reasons.push(`Fits ${recipe.calories}/${remKcal} kcal left`);
+      }
+
+      return {
+        recipe,
+        score,
+        reasonText: reasons.slice(0, 3).join(" • ") || "Balanced macro match"
+      };
+    });
+
+    scored.sort((a, b) => b.score - a.score);
+    return scored.slice(0, 6);
+  }
+
+  openSmartBalancerModal() {
+    const modal = document.getElementById("modal-smart-balancer");
+    const content = document.getElementById("smart-balancer-content");
+    if (!modal || !content) return;
+
+    const cal = this.getCalculations();
+    const balanceInfo = this.analyzeMacroBalance(cal);
+    const customPlate = this.buildCustomBalancedPlate(cal, balanceInfo);
+    this.lastCustomPlate = customPlate;
+    const rankedMeals = this.rankMealsForBalance(cal, balanceInfo);
+
+    const badgeColors = {
+      amber: "bg-amber-500/20 text-amber-300 border-amber-500/30",
+      teal: "bg-teal-500/20 text-teal-300 border-teal-500/30",
+      indigo: "bg-indigo-500/20 text-indigo-300 border-indigo-500/30",
+      rose: "bg-rose-500/20 text-rose-300 border-rose-500/30"
+    };
+
+    const formatGap = (label, gap, pct) => {
+      if (gap < 0) {
+        return `<div class="bg-rose-950/50 border border-rose-500/40 rounded-xl p-3 text-center">
+          <span class="text-[11px] text-rose-300 font-bold uppercase block">${label}</span>
+          <span class="text-base font-extrabold font-mono text-rose-400">+${Math.abs(gap)}g OVER</span>
+          <span class="text-[10px] text-rose-300/80 block">${pct}% of target</span>
+        </div>`;
+      }
+      return `<div class="bg-slate-900/70 border border-slate-700/70 rounded-xl p-3 text-center">
+        <span class="text-[11px] text-slate-400 font-bold uppercase block">${label}</span>
+        <span class="text-base font-extrabold font-mono text-emerald-400">${gap}g left</span>
+        <span class="text-[10px] text-slate-400 block">${pct}% eaten</span>
+      </div>`;
+    };
+
+    // Calculate exact workout minutes to burn surplus calories
+    let workoutRecoveryHtml = "";
+    if (balanceInfo.remKcal < 0) {
+      const surplus = Math.abs(balanceInfo.remKcal);
+      const weightKg = this.state.profile.currentWeight || 80;
+      // Calories burned per minute formula: (MET * 3.5 * weight_kg) / 200
+      const calcMins = (met) => Math.max(5, Math.ceil(surplus / ((met * 3.5 * weightKg) / 200)));
+
+      const workouts = [
+        { name: "Brisk Walking", icon: "🚶", mins: calcMins(3.8), note: "Easy on joints" },
+        { name: "Cycling (Moderate)", icon: "🚴", mins: calcMins(6.8), note: "Gym bike or outdoor" },
+        { name: "Light Jogging / Run", icon: "🏃", mins: calcMins(8.0), note: "Fast calorie burn" },
+        { name: "Jump Rope", icon: "⏱️", mins: calcMins(11.0), note: "Shortest time needed" }
+      ];
+
+      workoutRecoveryHtml = `
+        <div class="p-5 rounded-2xl bg-gradient-to-br from-rose-950/60 via-slate-900/90 to-amber-950/50 border border-rose-500/40 space-y-3">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <span class="px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-rose-500/20 text-rose-300 border border-rose-500/30">
+                Workout Offset Calculator
+              </span>
+              <h4 class="text-base font-extrabold text-white mt-1">Burn Off Your ${surplus} kcal Surplus</h4>
+            </div>
+            <span class="text-xs text-slate-300">Calculated for <strong>${weightKg} kg</strong></span>
+          </div>
+          <p class="text-xs text-slate-300">Pick <strong>one</strong> of the options below to bring today's net calories right back to your target:</p>
+          <div class="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+            ${workouts.map(w => `
+              <div class="bg-slate-900/80 border border-slate-700/80 rounded-xl p-3 text-center">
+                <div class="text-xl mb-1">${w.icon}</div>
+                <div class="text-xs font-bold text-slate-100">${w.name}</div>
+                <div class="text-lg font-mono font-extrabold text-amber-400 my-0.5">${w.mins} min</div>
+                <div class="text-[10px] text-slate-400">${w.note}</div>
+              </div>
+            `).join("")}
+          </div>
+        </div>
+      `;
+    }
+
+    const customPlateHtml = customPlate ? `
+      <div class="p-5 rounded-2xl bg-gradient-to-br from-indigo-950/70 via-slate-900/90 to-teal-950/60 border border-indigo-500/40 space-y-4">
+        <div class="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <span class="px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
+              AI Portion-Calibrated Solution
+            </span>
+            <h4 class="text-lg font-extrabold text-white mt-1">${customPlate.title}</h4>
+          </div>
+          <div class="text-right">
+            <span class="text-2xl font-mono font-extrabold text-amber-400">${customPlate.calories} kcal</span>
+            <span class="text-xs text-slate-300 block">P: ${customPlate.protein}g • C: ${customPlate.carbs}g • F: ${customPlate.fat}g</span>
+          </div>
+        </div>
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+          ${customPlate.ingredients.map(ing => `
+            <div class="flex items-center justify-between px-3 py-2 rounded-xl bg-slate-900/80 border border-slate-800 text-xs">
+              <span class="font-medium text-slate-200">${ing.name}</span>
+              <span class="font-mono text-indigo-300 font-semibold">${ing.amount}</span>
+            </div>
+          `).join("")}
+        </div>
+        <div class="flex justify-end">
+          <button onclick="window.nutriApp.logCustomBalancedPlate()" class="px-5 py-2.5 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-600 hover:to-teal-600 text-white font-bold text-xs shadow-lg shadow-emerald-500/25 flex items-center gap-2 transition">
+            <i data-lucide="plus-circle" class="w-4 h-4"></i> Log This Custom Balanced Plate
+          </button>
+        </div>
+      </div>
+    ` : "";
+
+    const suggestionsHtml = rankedMeals.map(({ recipe, reasonText }) => `
+      <div class="glass-panel p-4 rounded-2xl border border-slate-700/70 flex flex-col justify-between gap-3 glass-card-hover">
+        <div>
+          <div class="flex items-start justify-between gap-2">
+            <div class="flex items-center gap-2.5">
+              <span class="text-2xl">${recipe.imageEmoji || "🍽️"}</span>
+              <div>
+                <span class="text-[10px] font-bold uppercase tracking-wider text-indigo-400">${recipe.category}</span>
+                <h5 class="font-bold text-white text-sm leading-snug">${recipe.title}</h5>
+              </div>
+            </div>
+            <span class="font-mono font-bold text-amber-400 text-sm whitespace-nowrap">${recipe.calories} kcal</span>
+          </div>
+          <div class="mt-2 text-[11px] font-semibold text-emerald-300 bg-emerald-500/10 border border-emerald-500/20 px-2.5 py-1 rounded-lg">
+            ✓ ${reasonText}
+          </div>
+          <div class="grid grid-cols-3 gap-2 mt-2.5 text-center bg-slate-900/60 p-2 rounded-xl text-xs font-mono">
+            <div><span class="text-slate-400">P:</span> <strong class="text-indigo-300">${recipe.protein}g</strong></div>
+            <div><span class="text-slate-400">C:</span> <strong class="text-emerald-300">${recipe.carbs}g</strong></div>
+            <div><span class="text-slate-400">F:</span> <strong class="text-amber-300">${recipe.fat}g</strong></div>
+          </div>
+        </div>
+        <button onclick="window.nutriApp.logSuggestedRecipe('${recipe.id}')" class="w-full py-2 rounded-xl bg-slate-800 hover:bg-indigo-600 text-white text-xs font-semibold border border-slate-700 hover:border-indigo-500 transition flex items-center justify-center gap-1.5">
+          <i data-lucide="check" class="w-3.5 h-3.5"></i> Log This Meal Now
+        </button>
+      </div>
+    `).join("");
+
+    content.innerHTML = `
+      <!-- Strategy Banner -->
+      <div class="p-4 rounded-2xl bg-slate-900/80 border border-slate-700/80 space-y-3">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <span class="px-3 py-1 rounded-full text-xs font-bold uppercase tracking-wider border ${badgeColors[balanceInfo.modeColor] || badgeColors.indigo}">
+            ${balanceInfo.modeBadge}
+          </span>
+          <span class="text-xs font-mono font-bold text-slate-300">
+            Remaining Today: <strong class="${balanceInfo.remKcal >= 0 ? "text-emerald-400" : "text-rose-400"}">${balanceInfo.remKcal} kcal</strong>
+          </span>
+        </div>
+        <p class="text-sm text-slate-200 leading-relaxed">${balanceInfo.strategyText}</p>
+        <div class="grid grid-cols-3 gap-3 pt-1">
+          ${formatGap("Protein", cal.macroDeltas.protein, cal.macroDeltas.proteinPctUsed)}
+          ${formatGap("Carbs", cal.macroDeltas.carbs, cal.macroDeltas.carbsPctUsed)}
+          ${formatGap("Healthy Fats", cal.macroDeltas.fat, cal.macroDeltas.fatPctUsed)}
+        </div>
+      </div>
+${workoutRecoveryHtml}
+
+      ${customPlateHtml}
+
+      <div class="space-y-3">
+        <h4 class="text-xs font-bold uppercase tracking-wider text-slate-400">
+          Best-Fit Balancing Meals from BBH.FIT Library (Ranked for Your Remaining Macros):
+        </h4>
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+          ${suggestionsHtml}
+        </div>
+      </div>
+    `;
+
+    modal.classList.remove("hidden");
+    if (window.lucide) window.lucide.createIcons();
+  }
+
+  closeSmartBalancerModal() {
+    const modal = document.getElementById("modal-smart-balancer");
+    if (modal) modal.classList.add("hidden");
+  }
+
+  logCustomBalancedPlate() {
+    const plate = this.lastCustomPlate;
+    if (!plate) return;
+
+    const newMeal = {
+      id: "m_" + Date.now(),
+      date: new Date().toISOString().split("T")[0],
+      category: plate.category || "dinner",
+      name: plate.title,
+      calories: plate.calories,
+      protein: plate.protein,
+      carbs: plate.carbs,
+      fat: plate.fat,
+      fiber: plate.fiber || 6,
+      rawDescription: plate.ingredients.map(i => `${i.name} (${i.amount})`).join(", "),
+      time: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+      ingredients: plate.ingredients
+    };
+
+    this.state.meals.unshift(newMeal);
+    this.saveState();
+    this.closeSmartBalancerModal();
+    this.showToast(`Logged ${plate.title} (${plate.calories} kcal) — macros balanced!`, "success");
+    if (window.confetti) {
+      window.confetti({ particleCount: 70, spread: 70, origin: { y: 0.6 } });
+    }
+    this.render();
+  }
+
+  logSuggestedRecipe(recipeId) {
+    const recipe = window.RECIPE_DATABASE.find(r => r.id === recipeId);
+    if (!recipe) return;
+
+    const newMeal = {
+      id: "m_" + Date.now(),
+      date: new Date().toISOString().split("T")[0],
+      category: recipe.category,
+      name: recipe.title,
+      calories: recipe.calories,
+      protein: recipe.protein,
+      carbs: recipe.carbs,
+      fat: recipe.fat,
+      fiber: recipe.fiber || 4,
+      rawDescription: `Recipe: ${recipe.title}`,
+      time: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+      ingredients: recipe.ingredients
+    };
+
+    this.state.meals.unshift(newMeal);
+    this.saveState();
+    this.closeSmartBalancerModal();
+    this.showToast(`Logged ${recipe.title} (${recipe.calories} kcal) to today's diary!`, "success");
+    if (window.confetti) {
+      window.confetti({ particleCount: 55, spread: 60, origin: { y: 0.6 } });
+    }
+    this.render();
+  }
+
+  adaptMealPlanToBalanceToday() {
+    if (!this.state.activeMealPlan) this.generateMealPlan(false);
+    const cal = this.getCalculations();
+    const balanceInfo = this.analyzeMacroBalance(cal);
+    const loggedCategories = new Set(cal.todayMeals.map(m => m.category));
+    const cats = ["breakfast", "lunch", "dinner", "snack"];
+    const unloggedCats = cats.filter(c => !loggedCategories.has(c));
+    const targetCats = unloggedCats.length > 0 ? unloggedCats : ["dinner", "snack"];
+
+    const remKcalPerSlot = Math.max(150, Math.round(Math.max(200, cal.remaining.calories) / targetCats.length));
+
+    targetCats.forEach(cat => {
+      const candidates = window.RECIPE_DATABASE.filter(r => r.category === cat);
+      const scored = candidates.map(r => {
+        let score = 100 - Math.abs(r.calories - remKcalPerSlot) * 0.1;
+        if (balanceInfo.mode === "cut-carbs") {
+          score -= r.carbs * 2.5;
+          if (r.carbs <= 12) score += 50;
+        }
+        if (balanceInfo.mode === "cut-fats") {
+          score -= r.fat * 2.2;
+          if (r.fat <= 10) score += 45;
+        }
+        if (balanceInfo.proteinGap > 20) {
+          score += r.protein * 1.4;
+        }
+        return { r, score };
+      });
+      scored.sort((a, b) => b.score - a.score);
+      if (scored.length > 0) {
+        this.state.activeMealPlan.meals[cat] = JSON.parse(JSON.stringify(scored[0].r));
+      }
+    });
+
+    this.saveState();
+    this.render();
+    this.showToast(`Adapted unlogged meals (${targetCats.join(", ")}) to balance today's macros!`, "success");
+  }
+
+  useRecipeInPlan(recipeId) {
+    const recipe = window.RECIPE_DATABASE.find(r => r.id === recipeId);
+    if (!recipe || !this.state.activeMealPlan) return;
+    this.state.activeMealPlan.meals[recipe.category] = JSON.parse(JSON.stringify(recipe));
+    this.saveState();
+    this.render();
+    this.showToast(`Updated ${recipe.category} in your daily plan to ${recipe.title}`, "info");
   }
 
   // ==========================================
